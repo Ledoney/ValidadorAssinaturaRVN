@@ -1,0 +1,1144 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Validador de Assinaturas e Relatórios RVN - BPMRv (v12)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        html, body { height: 100%; }
+        body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+        @keyframes pulse-subtle { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+        .animate-pulse-subtle { animation: pulse-subtle 2s infinite; }
+
+        .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+        /* Botões-filtro (substituem os cards grandes de KPI) */
+        .chip { display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .5rem; border-radius: .5rem;
+                border: 1px solid #cbd5e1; background: #fff; font-size: 11px; font-weight: 600; color: #334155;
+                transition: all .15s; white-space: nowrap; }
+        .chip:hover { border-color: #94a3b8; background: #f8fafc; }
+        .chip-count { min-width: 1.5rem; text-align: center; padding: 0 .35rem; border-radius: 9999px; background: #f1f5f9; font-weight: 800; }
+        .chip[data-status="VALIDO"] { color: #047857; }
+        .chip[data-status="SEM_ASSINATURA"] { color: #be123c; }
+        .chip[data-status="ALERTA"] { color: #b45309; }
+        .chip.ativo { box-shadow: inset 0 0 0 1px currentColor; }
+        .chip.ativo[data-status="TODOS"] { background: #e2e8f0; border-color: #475569; color: #0f172a; }
+        .chip.ativo[data-status="VALIDO"] { background: #d1fae5; border-color: #10b981; }
+        .chip.ativo[data-status="SEM_ASSINATURA"] { background: #ffe4e6; border-color: #f43f5e; }
+        .chip.ativo[data-status="ALERTA"] { background: #fef3c7; border-color: #f59e0b; }
+        .chip.ativo .chip-count { background: rgba(255,255,255,.75); }
+
+        .btn { display: inline-flex; align-items: center; gap: .35rem; padding: .3rem .55rem; border-radius: .5rem;
+               font-size: 11px; font-weight: 600; border: 1px solid #cbd5e1; color: #334155; background: #fff;
+               transition: all .15s; white-space: nowrap; }
+        .btn:hover { border-color: #3b82f6; color: #1d4ed8; }
+
+        /* Em monitores estreitos, os rótulos somem e ficam só ícone + contagem (o texto aparece no tooltip) */
+        @media (max-width: 1279px) { .chip-label { display: none; } }
+        @media (max-width: 1099px) { .btn-label { display: none; } }
+
+        thead th { position: sticky; top: 0; z-index: 5; }
+        #resultsTableBody tr.linha:focus { outline: 2px solid #3b82f6; outline-offset: -2px; }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 flex flex-col overflow-hidden">
+
+    <!-- Cabeçalho compacto -->
+    <header class="bg-slate-900 text-white border-b-2 border-amber-500 shrink-0">
+        <div class="px-3 py-1.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2 min-w-0">
+                <div class="bg-amber-500 text-slate-900 w-7 h-7 rounded-md flex items-center justify-center text-sm shrink-0">
+                    <i class="fas fa-shield-halved"></i>
+                </div>
+                <div class="min-w-0">
+                    <h1 class="text-sm font-bold tracking-wide uppercase truncate">Auditoria de Assinaturas e Relatórios RVN · BPMRv</h1>
+                    <p class="text-[10px] text-slate-400 truncate hidden sm:block">Assinaturas, operações, percursos, períodos e diárias em lote • Processamento 100% local (v12)</p>
+                </div>
+            </div>
+            <a href="https://validar.iti.gov.br/" target="_blank" rel="noopener noreferrer"
+               title="Para certificação oficial de validade jurídica, use o portal VALIDAR do ITI"
+               class="shrink-0 bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 text-[11px] font-semibold px-2.5 py-1 rounded-md transition flex items-center gap-1.5">
+                <i class="fas fa-external-link-alt"></i><span class="btn-label">Portal VALIDAR (ITI)</span>
+            </a>
+        </div>
+    </header>
+
+    <main class="flex-1 min-h-0 flex flex-col p-2 gap-2">
+
+        <!-- ESTADO INICIAL: área de envio -->
+        <section id="emptyState" class="flex-1 min-h-0 flex items-center justify-center overflow-auto">
+            <div class="w-full max-w-2xl space-y-3 py-2">
+                <div id="dropZone" tabindex="0"
+                     class="bg-white border-2 border-dashed border-slate-300 rounded-2xl p-6 md:p-8 text-center cursor-pointer transition hover:border-blue-500 hover:bg-blue-50/40 shadow-sm focus:outline-none focus:border-blue-500">
+                    <div class="w-12 h-12 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center mx-auto text-lg mb-2">
+                        <i class="fas fa-file-signature"></i>
+                    </div>
+                    <h2 class="text-base font-bold text-slate-800">Arraste os relatórios PDF (RVN) para cá</h2>
+                    <p class="text-xs text-slate-500 mt-1">ou clique para selecionar — pode enviar 150, 200 ou mais arquivos de uma vez.</p>
+                    <span class="inline-block mt-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-lg shadow transition">
+                        <i class="fas fa-folder-open mr-1.5"></i>Selecionar arquivos PDF
+                    </span>
+                </div>
+
+                <ol class="grid grid-cols-3 gap-2 text-[11px] text-slate-600">
+                    <li class="bg-white rounded-lg border border-slate-200 p-2.5 flex gap-2">
+                        <span class="w-5 h-5 shrink-0 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">1</span>
+                        <span><b class="text-slate-800">Envie os PDFs.</b> Nada sai do seu computador.</span>
+                    </li>
+                    <li class="bg-white rounded-lg border border-slate-200 p-2.5 flex gap-2">
+                        <span class="w-5 h-5 shrink-0 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">2</span>
+                        <span><b class="text-slate-800">Filtre e confira.</b> Clique numa linha para ver tudo.</span>
+                    </li>
+                    <li class="bg-white rounded-lg border border-slate-200 p-2.5 flex gap-2">
+                        <span class="w-5 h-5 shrink-0 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">3</span>
+                        <span><b class="text-slate-800">Exporte</b> a planilha .xlsx.</span>
+                    </li>
+                </ol>
+
+                <p class="text-center text-[10px] text-slate-400">
+                    Ferramenta auxiliar de conferência local • Para certificação oficial de validade jurídica, utilize validar.iti.gov.br
+                </p>
+            </div>
+        </section>
+
+        <!-- ÁREA DE TRABALHO (aparece após o primeiro envio) -->
+        <section id="workspace" class="flex-1 min-h-0 flex-col gap-2" style="display:none">
+
+            <!-- Barra de ferramentas única -->
+            <div class="bg-white rounded-lg border border-slate-200 shadow-sm px-2 py-1.5 flex flex-wrap items-center gap-1.5 shrink-0">
+                <button id="btnAdicionar" class="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold px-2.5 py-1.5 rounded-lg shadow-sm transition"
+                        title="Adicionar mais PDFs (também pode arrastar para qualquer lugar da janela)">
+                    <i class="fas fa-plus"></i><span class="btn-label">Adicionar PDFs</span>
+                </button>
+
+                <div class="h-5 w-px bg-slate-200 mx-0.5"></div>
+
+                <div class="flex items-center gap-1" role="group" aria-label="Filtrar por status">
+                    <button class="chip ativo" data-status="TODOS" title="Mostrar todos">
+                        <i class="fas fa-layer-group"></i><span class="chip-label">Todos</span><span id="kpiTotal" class="chip-count">0</span>
+                    </button>
+                    <button class="chip" data-status="VALIDO" title="✅ Assinatura identificada">
+                        <span>✅</span><span class="chip-label">Identificada</span><span id="kpiValidos" class="chip-count">0</span>
+                    </button>
+                    <button class="chip" data-status="SEM_ASSINATURA" title="❌ Sem assinatura digital">
+                        <span>❌</span><span class="chip-label">Sem assinatura</span><span id="kpiSemAssinatura" class="chip-count">0</span>
+                    </button>
+                    <button class="chip" data-status="ALERTA" title="⚠️ Alerta / conferir no Portal ITI">
+                        <span>⚠️</span><span class="chip-label">Conferir</span><span id="kpiAlertas" class="chip-count">0</span>
+                    </button>
+                </div>
+
+                <div class="relative flex-1 min-w-[150px]">
+                    <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[11px]"></i>
+                    <input type="text" id="searchInput" placeholder="Buscar nome, CPF, operação, percurso, período, arquivo…  ( / )"
+                           class="w-full pl-7 pr-7 py-1.5 text-[11px] border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500">
+                    <button id="btnLimparBusca" class="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 px-1" style="display:none" title="Limpar busca">
+                        <i class="fas fa-times text-[11px]"></i>
+                    </button>
+                </div>
+
+                <button id="btnOrdenar" onclick="alternarOrdemPeriodo()" class="btn" title="Alterna: sem ordem → mais antigo primeiro → mais recente primeiro">
+                    <i id="iconeOrdemBtn" class="fas fa-sort"></i><span id="textoOrdemBtn" class="btn-label">Ordenar por período</span>
+                </button>
+                <button onclick="limparResultados()" class="btn hover:!border-rose-400 hover:!text-rose-600" title="Limpar todos os resultados">
+                    <i class="fas fa-trash-alt"></i><span class="btn-label">Limpar</span>
+                </button>
+                <button onclick="exportarExcel()" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold px-2.5 py-1.5 rounded-lg shadow-sm transition" title="Exportar planilha (.xlsx)">
+                    <i class="fas fa-file-excel"></i><span class="btn-label">Exportar .xlsx</span>
+                </button>
+            </div>
+
+            <!-- Progresso (fino, numa linha) -->
+            <div id="progressContainer" class="shrink-0 bg-white rounded-lg border border-slate-200 px-3 py-1.5 items-center gap-3" style="display:none">
+                <span id="progressText" class="text-[11px] font-semibold text-slate-600 trunc flex-1 min-w-0 animate-pulse-subtle">Analisando…</span>
+                <div class="w-40 md:w-64 bg-slate-200 rounded-full h-1.5 overflow-hidden shrink-0">
+                    <div id="progressBar" class="bg-blue-600 h-1.5 rounded-full transition-all duration-150" style="width:0%"></div>
+                </div>
+                <span id="progressPercent" class="text-[11px] font-bold text-slate-600 w-9 text-right shrink-0">0%</span>
+            </div>
+
+            <!-- Tabela: ocupa o restante da tela, com rolagem própria e cabeçalho fixo -->
+            <div class="flex-1 min-h-0 bg-white rounded-lg border border-slate-200 shadow-sm flex flex-col overflow-hidden">
+                <div class="flex-1 min-h-0 overflow-auto">
+                    <table class="w-full min-w-[760px] table-fixed text-left border-collapse">
+                        <thead>
+                            <tr class="text-slate-600 text-[10px] uppercase tracking-wider">
+                                <th class="w-[34px] bg-slate-100 border-b border-slate-200 py-1.5 pl-2 pr-1 font-bold text-center" title="Status da assinatura">St.</th>
+                                <th class="bg-slate-100 border-b border-slate-200 py-1.5 px-2 font-bold">Signatário / CPF</th>
+                                <th class="w-[100px] bg-slate-100 border-b border-slate-200 py-1.5 px-2 font-bold">Operação</th>
+                                <th class="bg-slate-100 border-b border-slate-200 py-1.5 px-2 font-bold">Percurso</th>
+                                <th class="w-[158px] bg-slate-100 border-b border-slate-200 py-1.5 px-2 font-bold cursor-pointer select-none hover:text-blue-700" onclick="alternarOrdemPeriodo()" title="Clique para ordenar por período">
+                                    Período <i id="iconeOrdemTh" class="fas fa-sort ml-0.5 text-slate-400"></i>
+                                </th>
+                                <th class="w-[86px] bg-slate-100 border-b border-slate-200 py-1.5 px-2 font-bold">Assinado em</th>
+                                <th class="hidden lg:table-cell bg-slate-100 border-b border-slate-200 py-1.5 px-2 font-bold">Arquivo / Proc. / Diárias</th>
+                            </tr>
+                        </thead>
+                        <tbody id="resultsTableBody" class="divide-y divide-slate-100 text-[11px] leading-tight"></tbody>
+                    </table>
+                </div>
+                <div class="shrink-0 border-t border-slate-200 bg-slate-50 px-3 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-3">
+                    <span id="contagemVisivel" class="font-semibold">—</span>
+                    <span class="hidden md:inline trunc">
+                        <i class="fas fa-hand-pointer mr-1"></i>Clique numa linha para ver todos os detalhes •
+                        Arraste mais PDFs para qualquer ponto da janela • Tecla <kbd class="px-1 border rounded bg-white">/</kbd> para buscar
+                    </span>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <input type="file" id="fileInput" multiple accept=".pdf" class="hidden">
+
+    <!-- Sobreposição ao arrastar arquivos para a janela -->
+    <div id="dragOverlay" class="fixed inset-0 z-40 bg-blue-600/10 border-4 border-dashed border-blue-500 items-center justify-center pointer-events-none" style="display:none">
+        <div class="bg-white rounded-xl shadow-xl px-6 py-4 text-center">
+            <i class="fas fa-file-arrow-down text-2xl text-blue-600"></i>
+            <p class="text-sm font-bold text-slate-800 mt-1">Solte os PDFs para analisar</p>
+        </div>
+    </div>
+
+    <!-- Painel de detalhes do registro -->
+    <div id="modal" class="fixed inset-0 z-50 bg-slate-900/60 items-center justify-center p-3" style="display:none">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-xl max-h-full flex flex-col overflow-hidden" onclick="event.stopPropagation()">
+            <div class="px-3 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+                <div id="modalStatus" class="min-w-0"></div>
+                <div class="flex items-center gap-1 shrink-0">
+                    <button class="btn !px-2" onclick="navegarModal(-1)" title="Anterior (←)"><i class="fas fa-chevron-left"></i></button>
+                    <span id="modalPos" class="text-[10px] text-slate-500 w-14 text-center"></span>
+                    <button class="btn !px-2" onclick="navegarModal(1)" title="Próximo (→)"><i class="fas fa-chevron-right"></i></button>
+                    <button class="btn !px-2 ml-1" onclick="fecharModal()" title="Fechar (Esc)"><i class="fas fa-times"></i></button>
+                </div>
+            </div>
+            <div id="modalBody" class="p-4 overflow-auto text-xs"></div>
+        </div>
+    </div>
+
+    <script>
+        let registrosGlobais = [];
+        let ordemPeriodo = null; // null | 'asc' | 'desc'
+        let filtroStatus = 'TODOS';
+        let listaVisivel = [];
+        let indiceModal = -1;
+        let filaProcessamento = Promise.resolve();
+        let loteAtual = 0;
+
+        const $ = (id) => document.getElementById(id);
+        const fileInput = $('fileInput');
+        const searchInput = $('searchInput');
+
+        function escapeHtml(v) {
+            return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // ===== Entrada de arquivos =====
+        function abrirSeletor() { fileInput.click(); }
+        $('dropZone').addEventListener('click', abrirSeletor);
+        $('dropZone').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); abrirSeletor(); } });
+        $('btnAdicionar').addEventListener('click', abrirSeletor);
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length) enfileirarArquivos(e.target.files);
+            fileInput.value = '';
+        });
+
+        // Arrastar e soltar em qualquer lugar da janela
+        let contadorDrag = 0;
+        const temArquivos = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+        const mostrarOverlay = (v) => { $('dragOverlay').style.display = v ? 'flex' : 'none'; };
+        window.addEventListener('dragenter', (e) => { if (!temArquivos(e)) return; e.preventDefault(); contadorDrag++; mostrarOverlay(true); });
+        window.addEventListener('dragover', (e) => { if (temArquivos(e)) e.preventDefault(); });
+        window.addEventListener('dragleave', (e) => {
+            if (!temArquivos(e)) return;
+            contadorDrag = Math.max(0, contadorDrag - 1);
+            if (!contadorDrag) mostrarOverlay(false);
+        });
+        window.addEventListener('drop', (e) => {
+            e.preventDefault();
+            contadorDrag = 0;
+            mostrarOverlay(false);
+            if (e.dataTransfer && e.dataTransfer.files.length) enfileirarArquivos(e.dataTransfer.files);
+        });
+
+        // ===== Filtros, busca e teclado =====
+        document.querySelectorAll('.chip').forEach(ch => ch.addEventListener('click', () => filtrarStatus(ch.dataset.status)));
+
+        searchInput.addEventListener('input', () => {
+            $('btnLimparBusca').style.display = searchInput.value ? 'block' : 'none';
+            renderizarTabela();
+        });
+        $('btnLimparBusca').addEventListener('click', () => {
+            searchInput.value = '';
+            $('btnLimparBusca').style.display = 'none';
+            renderizarTabela();
+            searchInput.focus();
+        });
+
+        document.addEventListener('keydown', (e) => {
+            const modalAberto = $('modal').style.display !== 'none';
+            if (modalAberto) {
+                if (e.key === 'Escape') fecharModal();
+                else if (e.key === 'ArrowLeft') navegarModal(-1);
+                else if (e.key === 'ArrowRight') navegarModal(1);
+                return;
+            }
+            const digitando = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+            if (e.key === '/' && !digitando && $('workspace').style.display !== 'none') {
+                e.preventDefault();
+                searchInput.focus();
+            } else if (e.key === 'Escape' && document.activeElement === searchInput && searchInput.value) {
+                $('btnLimparBusca').click();
+            }
+        });
+
+        function filtrarStatus(status) {
+            filtroStatus = status;
+            document.querySelectorAll('.chip').forEach(ch => ch.classList.toggle('ativo', ch.dataset.status === status));
+            renderizarTabela();
+        }
+
+        function mostrarAreaTrabalho(sim) {
+            $('emptyState').style.display = sim ? 'none' : 'flex';
+            $('workspace').style.display = sim ? 'flex' : 'none';
+        }
+
+        function formatarOperacaoExibicao(op) {
+            if (!op || op === '-') return '-';
+            if (/protetor\s+das\s+fronteiras/i.test(op)) return 'Fronteiras';
+            if (/protetor\s+das\s+divisas/i.test(op)) return 'Divisas';
+            return op.replace(/^Opera[çc][ãa]o\s+Protetor\s+d[aeo]s?\s+/i, '').replace(/^Opera[çc][ãa]o\s+/i, '');
+        }
+
+        async function garantirPakoCarregado() {
+            if (typeof window.pako !== 'undefined') return true;
+            const urls = [
+                'https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js',
+                'https://unpkg.com/pako@2.1.0/dist/pako.min.js'
+            ];
+            for (const url of urls) {
+                try {
+                    await new Promise((resolve, reject) => {
+                        const s = document.createElement('script');
+                        s.src = url;
+                        s.onload = resolve;
+                        s.onerror = reject;
+                        document.head.appendChild(s);
+                    });
+                    if (typeof window.pako !== 'undefined') return true;
+                } catch (_) {}
+            }
+            return typeof window.pako !== 'undefined';
+        }
+
+        // ===== Leitura de texto com PDF.js (decodifica fontes embutidas / CID) =====
+        let pdfjsPronto = null;
+        const PDFJS_VERSAO = '3.11.174';
+
+        async function garantirPdfJs() {
+            if (pdfjsPronto !== null) return pdfjsPronto;
+            try {
+                if (typeof window.pdfjsLib === 'undefined') {
+                    const urls = [
+                        `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSAO}/build/pdf.min.js`,
+                        `https://unpkg.com/pdfjs-dist@${PDFJS_VERSAO}/build/pdf.min.js`
+                    ];
+                    for (const url of urls) {
+                        try {
+                            await new Promise((resolve, reject) => {
+                                const sc = document.createElement('script');
+                                sc.src = url;
+                                sc.onload = resolve;
+                                sc.onerror = reject;
+                                document.head.appendChild(sc);
+                            });
+                            if (typeof window.pdfjsLib !== 'undefined') break;
+                        } catch (_) {}
+                    }
+                }
+                if (typeof window.pdfjsLib !== 'undefined') {
+                    const workers = [
+                        `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSAO}/pdf.worker.min.js`,
+                        `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSAO}/build/pdf.worker.min.js`
+                    ];
+                    let definido = false;
+                    for (const url of workers) {
+                        try {
+                            const resp = await fetch(url);
+                            if (!resp.ok) continue;
+                            const codigo = await resp.text();
+                            window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+                                URL.createObjectURL(new Blob([codigo], { type: 'text/javascript' }));
+                            definido = true;
+                            break;
+                        } catch (_) {}
+                    }
+                    if (!definido) window.pdfjsLib.GlobalWorkerOptions.workerSrc = workers[0];
+                }
+            } catch (_) {}
+            pdfjsPronto = typeof window.pdfjsLib !== 'undefined';
+            return pdfjsPronto;
+        }
+
+        async function extrairTextoPdfJs(arrayBuffer) {
+            if (!(await garantirPdfJs())) return '';
+            let pdf = null;
+            try {
+                pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
+                const maxPaginas = Math.min(pdf.numPages, 5);
+                let saida = '';
+                for (let p = 1; p <= maxPaginas; p++) {
+                    const page = await pdf.getPage(p);
+                    const conteudo = await page.getTextContent();
+                    saida += conteudo.items.map(it => it.str).join(' ') + ' ';
+                }
+                return saida.replace(/\s+/g, ' ').trim();
+            } catch (e) {
+                console.warn('PDF.js não conseguiu ler o texto:', e);
+                return '';
+            } finally {
+                if (pdf) { try { pdf.destroy(); } catch (_) {} }
+            }
+        }
+
+        function enfileirarArquivos(fileList) {
+            const lista = Array.from(fileList);
+            filaProcessamento = filaProcessamento.then(() => processarArquivos(lista)).catch(err => console.error(err));
+        }
+
+        async function processarArquivos(lista) {
+            const arquivos = lista.filter(f => f.name.toLowerCase().endsWith('.pdf'));
+            if (!arquivos.length) {
+                alert('Por favor, selecione apenas arquivos no formato PDF.');
+                return;
+            }
+
+            const meuLote = ++loteAtual;
+            const progressContainer = $('progressContainer');
+            const progressBar = $('progressBar');
+            const progressPercent = $('progressPercent');
+            const progressText = $('progressText');
+
+            mostrarAreaTrabalho(true);
+            progressContainer.style.display = 'flex';
+            progressText.classList.add('animate-pulse-subtle');
+            progressText.textContent = 'Preparando leitores de PDF…';
+            progressBar.style.width = '0%';
+            progressPercent.textContent = '0%';
+
+            await garantirPakoCarregado();
+            await garantirPdfJs();
+
+            for (let i = 0; i < arquivos.length; i++) {
+                const arquivo = arquivos[i];
+                const pct = Math.round(((i + 1) / arquivos.length) * 100);
+                progressBar.style.width = `${pct}%`;
+                progressPercent.textContent = `${pct}%`;
+                progressText.textContent = `Analisando (${i + 1}/${arquivos.length}): ${arquivo.name}`;
+                progressText.title = arquivo.name;
+
+                const resultado = await analisarPdfAssinado(arquivo);
+                registrosGlobais.push(resultado);
+
+                if (i % 5 === 0 || i === arquivos.length - 1) {
+                    atualizarKPIs();
+                    renderizarTabela();
+                    await new Promise(r => setTimeout(r, 10));
+                }
+            }
+
+            progressText.textContent = `✔ Concluído: ${arquivos.length} arquivo(s) neste lote • Total acumulado: ${registrosGlobais.length}`;
+            progressText.classList.remove('animate-pulse-subtle');
+            setTimeout(() => { if (meuLote === loteAtual) progressContainer.style.display = 'none'; }, 5000);
+        }
+
+        function cpfValidoOficial(cpfRaw) {
+            const cpf = (cpfRaw || '').replace(/\D/g, '');
+            if (cpf.length !== 11) return false;
+            if (/^(\d)\1{10}$/.test(cpf)) return false;
+
+            let soma = 0;
+            for (let i = 0; i < 9; i++) soma += parseInt(cpf.charAt(i), 10) * (10 - i);
+            let resto = (soma * 10) % 11;
+            if (resto === 10 || resto === 11) resto = 0;
+            if (resto !== parseInt(cpf.charAt(9), 10)) return false;
+
+            soma = 0;
+            for (let i = 0; i < 10; i++) soma += parseInt(cpf.charAt(i), 10) * (11 - i);
+            resto = (soma * 10) % 11;
+            if (resto === 10 || resto === 11) resto = 0;
+            if (resto !== parseInt(cpf.charAt(10), 10)) return false;
+
+            return true;
+        }
+
+        function formatarCPF(cpf) {
+            return cpf.replace(/\D/g, '').replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
+        }
+
+        function hexToUint8Array(hexClean) {
+            const len = Math.floor(hexClean.length / 2);
+            const arr = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                arr[i] = parseInt(hexClean.substr(i * 2, 2), 16);
+            }
+            return arr;
+        }
+
+        function extrairTextoCompletoPDF(bytes, rawStr) {
+            let texto = rawStr;
+            if (typeof window.pako !== 'undefined') {
+                const streamRegex = /stream\r?\n/g;
+                let match;
+                while ((match = streamRegex.exec(rawStr)) !== null) {
+                    const startPos = match.index + match[0].length;
+                    const endIdx = rawStr.indexOf('endstream', startPos);
+                    if (endIdx === -1) continue;
+
+                    const dictSlice = rawStr.substring(Math.max(0, match.index - 500), match.index);
+                    if (dictSlice.includes('/FlateDecode')) {
+                        try {
+                            let streamBytes = bytes.slice(startPos, endIdx);
+                            if (streamBytes.length >= 2 && streamBytes[streamBytes.length - 2] === 13 && streamBytes[streamBytes.length - 1] === 10) {
+                                streamBytes = streamBytes.slice(0, -2);
+                            } else if (streamBytes.length >= 1 && streamBytes[streamBytes.length - 1] === 10) {
+                                streamBytes = streamBytes.slice(0, -1);
+                            }
+                            const inflated = window.pako.inflate(streamBytes);
+                            texto += '\n' + new TextDecoder('latin1').decode(inflated);
+                        } catch (_) {}
+                    }
+                }
+            }
+
+            const fragmentos = [];
+            for (const m of texto.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g)) {
+                const limpo = m[1]
+                    .replace(/\\n/g, ' ')
+                    .replace(/\\r/g, ' ')
+                    .replace(/\\\(/g, '(')
+                    .replace(/\\\)/g, ')')
+                    .trim();
+                if (limpo.length > 0) fragmentos.push(limpo);
+            }
+
+            for (const m of texto.matchAll(/<([0-9A-Fa-f\s]{4,200})>\s*(?:Tj|TJ)/g)) {
+                const hex = m[1].replace(/\s+/g, '');
+                let ascii = '';
+                for (let i = 0; i + 1 < hex.length; i += 2) {
+                    const code = parseInt(hex.slice(i, i + 2), 16);
+                    if (code >= 32 && code <= 255) ascii += String.fromCharCode(code);
+                }
+                if (ascii.trim().length > 0) fragmentos.push(ascii.trim());
+            }
+
+            const brutoUnido = (texto + '\n' + fragmentos.join(' '))
+                .replace(/\r\n/g, '\n')
+                .replace(/\r/g, '\n');
+
+            const espacoUnico = brutoUnido.replace(/\s+/g, ' ').trim();
+
+            return { brutoUnido, espacoUnico };
+        }
+
+        function normalizarTrechoPercurso(raw) {
+            return raw
+                .replace(/\s*\/\s*/g, '/')
+                .replace(/\s*-\s*([A-Z]{2})\b/g, '/$1')
+                .replace(/\s*[x×→–—-]+\s*/gi, ' x ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toUpperCase();
+        }
+
+        function extrairPercursoRVN(espacoUnico, brutoUnido) {
+            const base = `${espacoUnico}\n${brutoUnido}`;
+
+            // 1. Procura rótulos explícitos de percurso / itinerário / deslocamento
+            const mRotulo = base.match(/(?:PERCURSO|ITINER[ÁA]RIO|TRAJETO|DESLOCAMENTO|TRECHO|ORIGEM\s*\/?\s*DESTINO)[:\s-]{0,30}([A-ZÀ-Ú][A-ZÀ-Ú\s'.-]{2,45}\s*(?:\/|-)\s*[A-Z]{2}\s*(?:x|×|→|->|–|—|-)\s*[A-ZÀ-Ú][A-ZÀ-Ú\s'.-]{2,45}\s*(?:\/|-)\s*[A-Z]{2})/i);
+            if (mRotulo) {
+                return normalizarTrechoPercurso(mRotulo[1]);
+            }
+
+            // 2. Procura padrão CIDADE/UF x CIDADE/UF (ou variações com hífen/seta)
+            const regexTrecho = /([A-ZÀ-Ú][A-ZÀ-Ú\s'.-]{2,40}?)\s*(?:\/|-)\s*([A-Z]{2})\s*(?:x|×|→|->)\s*([A-ZÀ-Ú][A-ZÀ-Ú\s'.-]{2,40}?)\s*(?:\/|-)\s*([A-Z]{2})/gi;
+            for (const m of base.matchAll(regexTrecho)) {
+                const origCidade = m[1].replace(/\s+/g, ' ').trim();
+                const origUf = m[2].toUpperCase();
+                const destCidade = m[3].replace(/\s+/g, ' ').trim();
+                const destUf = m[4].toUpperCase();
+
+                // Ignora ocorrências dentro de frases de assinatura digital
+                const contexto = base.slice(Math.max(0, m.index - 40), Math.min(base.length, m.index + m[0].length + 40));
+                if (/assinado\s+digitalmente|certificado|cpf\s*\*+/i.test(contexto)) continue;
+
+                return `${origCidade}/${origUf} x ${destCidade}/${destUf}`;
+            }
+
+            return '';
+        }
+
+        function extrairDadosRelatorioRVN(textos, nomeArquivo) {
+            const { brutoUnido, espacoUnico } = textos;
+            let operacao = '';
+            let periodoViagem = '';
+            let processo = '';
+            let diarias = '';
+            let nomeFormulario = '';
+            let cpfFormulario = '';
+
+            const mNomeForm = espacoUnico.match(/NOME\s*COMPLETO:\s*([A-ZÀ-Ú][A-ZÀ-Ú\s'.-]{3,70}?)(?=\s+CPF:|\s+C[ÓO]DIGO|\s+CARGO|\s+LOTA[ÇC][ÃA]O|$)/i);
+            if (mNomeForm) {
+                nomeFormulario = mNomeForm[1].trim();
+            }
+
+            const mCpfForm = espacoUnico.match(/CPF:\s*(\d{3}\.\d{3}\.\d{3}-\d{2})/i);
+            if (mCpfForm && cpfValidoOficial(mCpfForm[1])) {
+                cpfFormulario = formatarCPF(mCpfForm[1]);
+            }
+
+            const mSaidaChegada = espacoUnico.match(/SA[ÍI]DA[\s\S]{0,30}?(\d{2}\/\d{2}\/\d{4})[\s\S]{0,45}?CHEGADA[\s\S]{0,30}?(\d{2}\/\d{2}\/\d{4})/i)
+                || brutoUnido.match(/SA[ÍI]DA[\s\S]{0,35}?(\d{2}\/\d{2}\/\d{4})[\s\S]{0,55}?CHEGADA[\s\S]{0,35}?(\d{2}\/\d{2}\/\d{4})/i);
+
+            if (mSaidaChegada) {
+                periodoViagem = `${mSaidaChegada[1]} a ${mSaidaChegada[2]}`;
+            } else {
+                const mIntervalo = espacoUnico.match(/(?:PER[ÍI]ODO\s*DA\s*VIAGEM|DESCRI[ÇC][ÃA]O\s*SUCINTA\s*DA\s*VIAGEM)[\s\S]{0,180}?(\d{2}\/\d{2}\/\d{4})\s*[-–a/]+\s*(\d{2}\/\d{2}\/\d{4})/i);
+                if (mIntervalo) {
+                    periodoViagem = `${mIntervalo[1]} a ${mIntervalo[2]}`;
+                } else {
+                    const mArq = nomeArquivo.match(/(\d{2})[-_.](\d{2})(?:[-_.](\d{4}))?[\s_]*a[\s_]*(\d{2})[-_.](\d{2})[-_.](\d{4})/i);
+                    if (mArq) {
+                        const anoIni = mArq[3] || mArq[6];
+                        periodoViagem = `${mArq[1]}/${mArq[2]}/${anoIni} a ${mArq[4]}/${mArq[5]}/${mArq[6]}`;
+                    }
+                }
+            }
+
+            const textoBuscaOp = `${espacoUnico} | ${brutoUnido.replace(/\s+/g, ' ')}`;
+
+            if (/Protetor\s*das\s*Fronteiras/i.test(textoBuscaOp)) {
+                operacao = 'Operação Protetor das Fronteiras';
+            } else if (/Protetor\s*das\s*Divisas/i.test(textoBuscaOp)) {
+                operacao = 'Operação Protetor das Divisas';
+            } else if (/Opera[çc][ãa]o\s+Protetor\s+d[aeo]s?\s+([A-ZÀ-Úa-zà-ú]+)/i.test(textoBuscaOp)) {
+                const mProt = textoBuscaOp.match(/Opera[çc][ãa]o\s+Protetor\s+d[aeo]s?\s+([A-ZÀ-Úa-zà-ú]+)/i);
+                operacao = `Operação Protetor das ${mProt[1].charAt(0).toUpperCase()}${mProt[1].slice(1).toLowerCase()}`;
+            } else {
+                const mOp = textoBuscaOp.match(/(Opera[çc][aã]o\s+[A-ZÀ-Úa-zà-ú0-9]+(?:\s+(?:da|de|do|das|dos|e|em|no|na|nos|nas|sul|norte|leste|oeste|central|[A-ZÀ-Úa-zà-ú0-9-]+)){1,6})(?=,|\s+conforme\b|\s+Processo\b|\s+Ve[íi]culo\b|\s*\(|\s*\n|\s*\.)/i);
+                if (mOp) {
+                    operacao = mOp[1].replace(/\s+/g, ' ').trim();
+                } else {
+                    const mCgfron = textoBuscaOp.match(/CGFRON\s*[-–]\s*([A-ZÀ-Úa-zà-ú0-9\s-]{4,60})(?=,|\s+conforme\b|\s+Processo\b|\s*\()/i);
+                    if (mCgfron) {
+                        operacao = mCgfron[1].replace(/\s+/g, ' ').trim();
+                    }
+                }
+            }
+
+            const percurso = extrairPercursoRVN(espacoUnico, brutoUnido);
+
+            const mProc = espacoUnico.match(/Processo\s*n[º°]?\s*([0-9./-]+)/i);
+            if (mProc) processo = `Proc. ${mProc[1].trim()}`;
+
+            const mDiarias = espacoUnico.match(/DI[ÁA]RIA\(S\)\s*RECEBIDA\(S\)\s*PARA:\s*([0-9,.\s]+DIA\(S\))/i);
+            if (mDiarias) diarias = mDiarias[1].trim();
+
+            return {
+                operacao: operacao || '-',
+                percurso: percurso || '-',
+                periodoViagem: periodoViagem || '-',
+                processo,
+                diarias,
+                nomeFormulario,
+                cpfFormulario
+            };
+        }
+
+        function extrairStringsDeBytes(byteArr) {
+            const resultados = [];
+
+            let atual = '';
+            for (let i = 0; i < byteArr.length; i++) {
+                const b = byteArr[i];
+                if ((b >= 32 && b <= 126) || (b >= 192 && b <= 255)) {
+                    atual += String.fromCharCode(b);
+                } else {
+                    if (atual.trim().length >= 2) resultados.push(atual.trim());
+                    atual = '';
+                }
+            }
+            if (atual.trim().length >= 2) resultados.push(atual.trim());
+
+            let utf16 = '';
+            for (let i = 0; i + 1 < byteArr.length; i += 2) {
+                const hi = byteArr[i];
+                const lo = byteArr[i + 1];
+                if (hi === 0x00 && lo >= 32 && lo <= 126) {
+                    utf16 += String.fromCharCode(lo);
+                } else {
+                    if (utf16.trim().length >= 2) resultados.push(utf16.trim());
+                    utf16 = '';
+                }
+            }
+            if (utf16.trim().length >= 2) resultados.push(utf16.trim());
+
+            return resultados;
+        }
+
+        function localizarCPF(fontesTexto) {
+            for (const txt of fontesTexto) {
+                if (!txt) continue;
+
+                const mFmt = txt.match(/\b(\d{3}\.\d{3}\.\d{3}-\d{2})\b/);
+                if (mFmt && cpfValidoOficial(mFmt[1])) {
+                    return formatarCPF(mFmt[1]);
+                }
+
+                const m19 = txt.match(/\d{8}(\d{11})/);
+                if (m19 && cpfValidoOficial(m19[1])) {
+                    return formatarCPF(m19[1]);
+                }
+
+                const m11 = txt.match(/(?:^|[^0-9])(\d{11})(?:[^0-9]|$)/);
+                if (m11 && cpfValidoOficial(m11[1])) {
+                    return formatarCPF(m11[1]);
+                }
+            }
+            return '';
+        }
+
+        function localizarSignatario(stringsCert) {
+            const termosIgnorados = [
+                'ICP-BRASIL', 'AUTORIDADE CERTIFICADORA', 'CERTIFICADORA', 'SERPRO',
+                'INSTITUTO NACIONAL', 'TECNOLOGIA DA INFORMACAO', 'GOV.BR', 'AC ',
+                'VALIDAR', 'TIMESTAMP', 'SHA256', 'RSA', 'PKCS', 'X.509'
+            ];
+
+            for (const s of stringsCert) {
+                const mColon = s.match(/^([A-ZÀ-Ú][A-ZÀ-Ú\s'.-]{3,70}):\s*\d{11}/);
+                if (mColon) return mColon[1].trim();
+            }
+
+            for (const s of stringsCert) {
+                const limpo = s.replace(/[^A-ZÀ-Ú\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
+                const palavras = limpo.split(' ').filter(p => p.length >= 2);
+                if (palavras.length >= 2 && palavras.length <= 6 && limpo.length >= 6 && limpo.length <= 65) {
+                    const upper = limpo.toUpperCase();
+                    if (!termosIgnorados.some(t => upper.includes(t))) {
+                        return limpo;
+                    }
+                }
+            }
+
+            return '';
+        }
+
+        function localizarEmissor(stringsCert) {
+            for (const s of stringsCert) {
+                if (/AC\s+(SERPRO|CERTISIGN|VALID|SOLUTI|BOA VISTA|SAFEWEB|GOV)/i.test(s) || /ICP-Brasil/i.test(s)) {
+                    const limpo = s.replace(/[^\x20-\x7EÀ-ÿ]/g, ' ').replace(/\s+/g, ' ').trim();
+                    if (limpo.length >= 4 && limpo.length <= 80) return limpo;
+                }
+            }
+            return 'Gov.br / ICP-Brasil';
+        }
+
+        function buscarHexAssinaturasNoPDF(rawStr, byteRanges) {
+            const candidatos = [];
+
+            if (byteRanges.length > 0) {
+                for (let i = byteRanges.length - 1; i >= 0; i--) {
+                    const r = byteRanges[i];
+                    const startHex = r[0] + r[1];
+                    const endHex = r[2];
+                    if (startHex < endHex && endHex <= rawStr.length) {
+                        const trecho = rawStr.substring(startHex, endHex);
+                        for (const m of trecho.matchAll(/<([0-9A-Fa-f\s\r\n]{40,})>/g)) {
+                            candidatos.push(m[1].replace(/[^0-9A-Fa-f]/g, ''));
+                        }
+                    }
+                }
+            }
+
+            if (candidatos.length === 0) {
+                for (const m of rawStr.matchAll(/<([0-9A-Fa-f\s\r\n]{120,})>/g)) {
+                    candidatos.push(m[1].replace(/[^0-9A-Fa-f]/g, ''));
+                }
+            }
+
+            return candidatos;
+        }
+
+        async function analisarPdfAssinado(file) {
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                const bytes = new Uint8Array(arrayBuffer);
+                const rawStr = new TextDecoder('latin1').decode(bytes);
+                const textosPdf = extrairTextoCompletoPDF(bytes, rawStr);
+                const textoPdfJs = await extrairTextoPdfJs(arrayBuffer);
+                if (textoPdfJs) {
+                    textosPdf.brutoUnido = textoPdfJs + '\n' + textosPdf.brutoUnido;
+                    textosPdf.espacoUnico = textoPdfJs + ' ' + textosPdf.espacoUnico;
+                }
+                const dadosRVN = extrairDadosRelatorioRVN(textosPdf, file.name);
+
+                const byteRangeRegex = /\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g;
+                let match;
+                const byteRanges = [];
+                while ((match = byteRangeRegex.exec(rawStr)) !== null) {
+                    byteRanges.push([
+                        parseInt(match[1], 10),
+                        parseInt(match[2], 10),
+                        parseInt(match[3], 10),
+                        parseInt(match[4], 10)
+                    ]);
+                }
+
+                const temAssinatura = byteRanges.length > 0 ||
+                    /\/SubFilter\s*\/(adbe\.pkcs7\.detached|adbe\.pkcs7\.sha1|ETSI\.CAdES\.detached)/i.test(rawStr) ||
+                    /\/Type\s*\/Sig\b/.test(rawStr);
+
+                const obsComplementar = [dadosRVN.processo, dadosRVN.diarias].filter(Boolean).join(' • ');
+
+                if (!temAssinatura) {
+                    return {
+                        arquivo: file.name,
+                        status: 'SEM_ASSINATURA',
+                        statusLabel: 'Sem Assinatura Digital',
+                        signatario: dadosRVN.nomeFormulario || '-',
+                        cpf: dadosRVN.cpfFormulario || '-',
+                        operacao: dadosRVN.operacao,
+                        percurso: dadosRVN.percurso,
+                        periodoViagem: dadosRVN.periodoViagem,
+                        dataAssinatura: '-',
+                        detalhes: obsComplementar || 'Nenhuma assinatura digital encontrada no PDF.'
+                    };
+                }
+
+                const dataAssinatura = extrairDataAssinaturaPDF(rawStr, textoPdfJs);
+                let documentoIntegro = true;
+                let detalheExtra = '';
+
+                if (byteRanges.length > 0) {
+                    const ultimoRange = byteRanges[byteRanges.length - 1];
+                    const fimAssinado = ultimoRange[2] + ultimoRange[3];
+                    const diferencaBytes = bytes.length - fimAssinado;
+                    if (Math.abs(diferencaBytes) > 200) {
+                        documentoIntegro = false;
+                        detalheExtra = `Bytes após assinatura: ${diferencaBytes}. `;
+                    } else if (byteRanges.length > 1) {
+                        detalheExtra = `${byteRanges.length} assinaturas no PDF. `;
+                    }
+                }
+
+                const hexCandidatos = buscarHexAssinaturasNoPDF(rawStr, byteRanges);
+                let signatario = '';
+                let cpf = '';
+                let emissor = 'Gov.br / ICP-Brasil';
+                let hexInfo = '';
+
+                for (const hexRaw of hexCandidatos) {
+                    if (hexRaw.length < 40) continue;
+                    const hexClean = hexRaw.length % 2 === 0 ? hexRaw : hexRaw.slice(0, -1);
+                    if (!hexInfo) hexInfo = `Hex(${hexClean.length} chars, início: ${hexClean.slice(0, 12)})`;
+
+                    const sigBytes = hexToUint8Array(hexClean);
+                    const stringsSig = extrairStringsDeBytes(sigBytes);
+
+                    if (!signatario) signatario = localizarSignatario(stringsSig);
+                    if (!cpf) cpf = localizarCPF(stringsSig);
+                    if (emissor === 'Gov.br / ICP-Brasil') emissor = localizarEmissor(stringsSig);
+
+                    if (signatario && cpf) break;
+                }
+
+                if (!signatario) signatario = dadosRVN.nomeFormulario;
+                if (!cpf) cpf = dadosRVN.cpfFormulario || localizarCPF([rawStr]);
+
+                const dadosExtraidos = Boolean(signatario || cpf);
+                const resumoTecnico = [detalheExtra.trim(), obsComplementar, `Emissor: ${emissor}`].filter(Boolean).join(' • ');
+
+                if (dadosExtraidos && documentoIntegro) {
+                    return {
+                        arquivo: file.name,
+                        status: 'VALIDO',
+                        statusLabel: 'Assinatura Identificada',
+                        signatario: signatario || 'Nome não exibido no certificado',
+                        cpf: cpf || '-',
+                        operacao: dadosRVN.operacao,
+                        percurso: dadosRVN.percurso,
+                        periodoViagem: dadosRVN.periodoViagem,
+                        dataAssinatura: dataAssinatura,
+                        detalhes: resumoTecnico
+                    };
+                }
+
+                return {
+                    arquivo: file.name,
+                    status: 'ALERTA',
+                    statusLabel: documentoIntegro ? 'Conferir Titular' : 'Alerta / Modificado',
+                    signatario: signatario || 'Conferir no Portal ITI',
+                    cpf: cpf || '-',
+                    operacao: dadosRVN.operacao,
+                    percurso: dadosRVN.percurso,
+                    periodoViagem: dadosRVN.periodoViagem,
+                    dataAssinatura: dataAssinatura,
+                    detalhes: [detalheExtra.trim(), hexInfo, obsComplementar, emissor].filter(Boolean).join(' • ')
+                };
+
+            } catch (erro) {
+                console.error('Erro ao analisar:', file.name, erro);
+                return {
+                    arquivo: file.name,
+                    status: 'ALERTA',
+                    statusLabel: 'Falha na Leitura',
+                    signatario: 'Conferir no Portal ITI',
+                    cpf: '-',
+                    operacao: '-',
+                    percurso: '-',
+                    periodoViagem: '-',
+                    dataAssinatura: '-',
+                    detalhes: erro && erro.message ? `Erro: ${erro.message}` : 'Falha inesperada ao ler arquivo.'
+                };
+            }
+        }
+
+        function extrairDataAssinaturaPDF(pdfStr, textoVisivel) {
+            const matches = [...pdfStr.matchAll(/\/M\s*\(?\s*D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/g)];
+            if (matches.length > 0) {
+                const m = matches[matches.length - 1];
+                return `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}:${m[6]}`;
+            }
+            if (textoVisivel) {
+                const carimbos = [...textoVisivel.matchAll(/Documento\s+assinado\s+digitalmente[\s\S]{0,150}?Data:\s*(\d{2}\/\d{2}\/\d{4})\s+(\d{2}:\d{2}:\d{2})/gi)];
+                if (carimbos.length > 0) {
+                    const c = carimbos[carimbos.length - 1];
+                    return `${c[1]} ${c[2]}`;
+                }
+            }
+            return 'Não informada no PDF';
+        }
+
+        // ===== Interface =====
+        function atualizarKPIs() {
+            $('kpiTotal').textContent = registrosGlobais.length;
+            $('kpiValidos').textContent = registrosGlobais.filter(r => r.status === 'VALIDO').length;
+            $('kpiSemAssinatura').textContent = registrosGlobais.filter(r => r.status === 'SEM_ASSINATURA').length;
+            $('kpiAlertas').textContent = registrosGlobais.filter(r => r.status === 'ALERTA').length;
+        }
+
+        function chavePeriodo(periodo) {
+            const m = (periodo || '').match(/(\d{2})\/(\d{2})\/(\d{4})\D+(\d{2})\/(\d{2})\/(\d{4})/);
+            if (!m) return null;
+            return [Date.UTC(+m[3], +m[2] - 1, +m[1]), Date.UTC(+m[6], +m[5] - 1, +m[4])];
+        }
+
+        function ordenarRegistros(lista) {
+            if (!ordemPeriodo) return lista;
+            const dir = ordemPeriodo === 'asc' ? 1 : -1;
+            return [...lista].sort((a, b) => {
+                const ka = chavePeriodo(a.periodoViagem);
+                const kb = chavePeriodo(b.periodoViagem);
+                if (!ka && !kb) return 0;
+                if (!ka) return 1;
+                if (!kb) return -1;
+                if (ka[0] !== kb[0]) return (ka[0] - kb[0]) * dir;
+                return (ka[1] - kb[1]) * dir;
+            });
+        }
+
+        function alternarOrdemPeriodo() {
+            ordemPeriodo = ordemPeriodo === null ? 'asc' : (ordemPeriodo === 'asc' ? 'desc' : null);
+            const icone = ordemPeriodo === 'asc' ? 'fa-sort-up' : ordemPeriodo === 'desc' ? 'fa-sort-down' : 'fa-sort';
+            const texto = ordemPeriodo === 'asc' ? 'Mais antigo primeiro'
+                        : ordemPeriodo === 'desc' ? 'Mais recente primeiro'
+                        : 'Ordenar por período';
+            $('iconeOrdemTh').className = `fas ${icone} ml-0.5 ${ordemPeriodo ? 'text-blue-600' : 'text-slate-400'}`;
+            $('iconeOrdemBtn').className = `fas ${icone}`;
+            $('textoOrdemBtn').textContent = texto;
+            $('btnOrdenar').title = `Período: ${texto.toLowerCase()} (clique para alternar)`;
+            $('btnOrdenar').classList.toggle('!bg-blue-50', !!ordemPeriodo);
+            $('btnOrdenar').classList.toggle('!border-blue-400', !!ordemPeriodo);
+            renderizarTabela();
+        }
+
+        const ESTILO_STATUS = {
+            VALIDO:         { emoji: '✅', badge: 'bg-emerald-100 text-emerald-800 border-emerald-200', cor: '#10b981' },
+            SEM_ASSINATURA: { emoji: '❌', badge: 'bg-rose-100 text-rose-800 border-rose-200',          cor: '#f43f5e' },
+            ALERTA:         { emoji: '⚠️', badge: 'bg-amber-100 text-amber-800 border-amber-200',       cor: '#f59e0b' }
+        };
+
+        function badgeOperacao(op) {
+            if (!op || op === '-') return '<span class="text-slate-400">-</span>';
+            const labelCurto = formatarOperacaoExibicao(op);
+            let cls = 'bg-slate-100 text-slate-700 border-slate-300';
+            if (/divisas/i.test(op)) cls = 'bg-blue-100 text-blue-800 border-blue-300';
+            else if (/fronteiras/i.test(op)) cls = 'bg-red-100 text-red-800 border-red-300';
+            return `<span title="${escapeHtml(op)}" class="inline-block max-w-full trunc align-middle px-1.5 py-0.5 rounded border font-bold ${cls}">${escapeHtml(labelCurto)}</span>`;
+        }
+
+        function separarDataHora(txt) {
+            const m = (txt || '').match(/^(\d{2}\/\d{2}\/\d{4})\s+(\S+)$/);
+            return m ? [m[1], m[2]] : [txt || '-', ''];
+        }
+
+        function renderizarTabela() {
+            const tbody = $('resultsTableBody');
+            const termo = searchInput.value.toLowerCase().trim();
+
+            listaVisivel = ordenarRegistros(registrosGlobais).filter(item => {
+                const bateStatus = filtroStatus === 'TODOS' || item.status === filtroStatus;
+                if (!bateStatus) return false;
+                if (!termo) return true;
+                return [item.arquivo, item.signatario, item.cpf, item.operacao, item.percurso, item.periodoViagem, item.detalhes]
+                    .some(v => (v || '').toLowerCase().includes(termo));
+            });
+
+            $('contagemVisivel').textContent = listaVisivel.length === registrosGlobais.length
+                ? `${registrosGlobais.length} registro(s)`
+                : `Exibindo ${listaVisivel.length} de ${registrosGlobais.length} registro(s)`;
+
+            if (listaVisivel.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="7" class="py-10 text-center text-slate-400">
+                    <i class="fas fa-filter-circle-xmark text-lg mb-1 block"></i>Nenhum registro para o filtro/busca atual.</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = listaVisivel.map((item, idx) => {
+                const st = ESTILO_STATUS[item.status] || ESTILO_STATUS.ALERTA;
+                const [dataAss, horaAss] = separarDataHora(item.dataAssinatura);
+                const periodo = (item.periodoViagem || '-').replace(' a ', ' → ');
+                return `
+                    <tr data-idx="${idx}" tabindex="0" class="linha cursor-pointer hover:bg-blue-50/70 transition">
+                        <td class="py-1.5 pl-2 pr-1 text-center" style="box-shadow: inset 3px 0 0 ${st.cor}">
+                            <span title="${escapeHtml(item.statusLabel)}" class="inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] border ${st.badge}">${st.emoji}</span>
+                        </td>
+                        <td class="py-1.5 px-2">
+                            <div class="trunc font-semibold text-slate-900" title="${escapeHtml(item.signatario)}">${escapeHtml(item.signatario)}</div>
+                            <div class="trunc font-mono text-[10px] text-slate-500">${escapeHtml(item.cpf)}</div>
+                        </td>
+                        <td class="py-1.5 px-2">${badgeOperacao(item.operacao)}</td>
+                        <td class="py-1.5 px-2">
+                            <div class="trunc font-medium text-slate-800" title="${escapeHtml(item.percurso)}">${escapeHtml(item.percurso)}</div>
+                        </td>
+                        <td class="py-1.5 px-2 text-slate-700 whitespace-nowrap" title="${escapeHtml(item.periodoViagem)}">${escapeHtml(periodo)}</td>
+                        <td class="py-1.5 px-2 text-slate-600" title="${escapeHtml(item.dataAssinatura)}">
+                            <div class="trunc">${escapeHtml(dataAss)}</div>
+                            <div class="trunc text-[10px] text-slate-400">${escapeHtml(horaAss)}</div>
+                        </td>
+                        <td class="hidden lg:table-cell py-1.5 px-2">
+                            <div class="trunc text-slate-700" title="${escapeHtml(item.arquivo)}"><i class="far fa-file-pdf text-rose-500 mr-1"></i>${escapeHtml(item.arquivo)}</div>
+                            <div class="trunc text-[10px] text-slate-400" title="${escapeHtml(item.detalhes)}">${escapeHtml(item.detalhes)}</div>
+                        </td>
+                    </tr>`;
+            }).join('');
+        }
+
+        // Clique / Enter numa linha abre os detalhes
+        $('resultsTableBody').addEventListener('click', (e) => {
+            const tr = e.target.closest('tr[data-idx]');
+            if (tr) abrirModal(+tr.dataset.idx);
+        });
+        $('resultsTableBody').addEventListener('keydown', (e) => {
+            const tr = e.target.closest('tr[data-idx]');
+            if (!tr) return;
+            if (e.key === 'Enter') abrirModal(+tr.dataset.idx);
+            else if (e.key === 'ArrowDown' && tr.nextElementSibling) { e.preventDefault(); tr.nextElementSibling.focus(); }
+            else if (e.key === 'ArrowUp' && tr.previousElementSibling) { e.preventDefault(); tr.previousElementSibling.focus(); }
+        });
+
+        // ===== Painel de detalhes =====
+        function abrirModal(idx) {
+            if (!listaVisivel.length) return;
+            indiceModal = Math.max(0, Math.min(idx, listaVisivel.length - 1));
+            const item = listaVisivel[indiceModal];
+            const st = ESTILO_STATUS[item.status] || ESTILO_STATUS.ALERTA;
+
+            $('modalStatus').innerHTML = `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-bold ${st.badge}">${st.emoji} ${escapeHtml(item.statusLabel)}</span>`;
+            $('modalPos').textContent = `${indiceModal + 1} / ${listaVisivel.length}`;
+
+            const campos = [
+                ['Arquivo', `<i class="far fa-file-pdf text-rose-500 mr-1"></i>${escapeHtml(item.arquivo)}`],
+                ['Signatário / Servidor', `<b>${escapeHtml(item.signatario)}</b>`],
+                ['CPF', `<span class="font-mono">${escapeHtml(item.cpf)}</span>`],
+                ['Operação', escapeHtml(item.operacao)],
+                ['Percurso', escapeHtml(item.percurso)],
+                ['Período da viagem', escapeHtml(item.periodoViagem)],
+                ['Assinado em', escapeHtml(item.dataAssinatura)],
+                ['Proc. / Diárias / Obs.', escapeHtml(item.detalhes).replace(/ • /g, '<br>')]
+            ];
+            $('modalBody').innerHTML = `
+                <dl class="grid grid-cols-[130px_1fr] gap-x-3 gap-y-2">
+                    ${campos.map(([k, v]) => `
+                        <dt class="text-[10px] uppercase tracking-wider font-bold text-slate-500 pt-0.5">${k}</dt>
+                        <dd class="text-slate-800 break-words">${v || '-'}</dd>`).join('')}
+                </dl>
+                ${item.status !== 'VALIDO' ? `
+                <div class="mt-4 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                    <i class="fas fa-circle-info mr-1"></i>Confira este documento no
+                    <a href="https://validar.iti.gov.br/" target="_blank" rel="noopener noreferrer" class="font-semibold underline">Portal VALIDAR (ITI)</a>.
+                </div>` : ''}`;
+
+            $('modal').style.display = 'flex';
+        }
+
+        function navegarModal(passo) {
+            if (indiceModal < 0) return;
+            const novo = indiceModal + passo;
+            if (novo >= 0 && novo < listaVisivel.length) abrirModal(novo);
+        }
+
+        function fecharModal() {
+            $('modal').style.display = 'none';
+            const tr = document.querySelector(`#resultsTableBody tr[data-idx="${indiceModal}"]`);
+            if (tr) { tr.focus(); tr.scrollIntoView({ block: 'nearest' }); }
+            indiceModal = -1;
+        }
+        $('modal').addEventListener('click', fecharModal);
+
+        function limparResultados() {
+            if (registrosGlobais.length && !confirm(`Remover os ${registrosGlobais.length} registro(s) analisados?`)) return;
+            registrosGlobais = [];
+            listaVisivel = [];
+            searchInput.value = '';
+            $('btnLimparBusca').style.display = 'none';
+            filtrarStatus('TODOS');
+            atualizarKPIs();
+            $('progressContainer').style.display = 'none';
+            mostrarAreaTrabalho(false);
+        }
+
+        function exportarExcel() {
+            if (!registrosGlobais.length) return;
+            if (typeof window.XLSX === 'undefined') {
+                alert('Biblioteca de exportação Excel não carregada nesta rede.');
+                return;
+            }
+
+            const dadosPlanilha = ordenarRegistros(registrosGlobais).map(r => ({
+                'Status': r.statusLabel,
+                'Arquivo PDF': r.arquivo,
+                'Signatário / Servidor': r.signatario,
+                'CPF': r.cpf,
+                'Operação': r.operacao,
+                'Percurso': r.percurso,
+                'Período da Viagem': r.periodoViagem,
+                'Data e Hora da Assinatura': r.dataAssinatura,
+                'Processo / Diárias / Detalhes': r.detalhes
+            }));
+
+            const ws = window.XLSX.utils.json_to_sheet(dadosPlanilha);
+            ws['!cols'] = [{ wch: 22 }, { wch: 34 }, { wch: 34 }, { wch: 16 }, { wch: 32 }, { wch: 40 }, { wch: 24 }, { wch: 20 }, { wch: 60 }];
+            const wb = window.XLSX.utils.book_new();
+            window.XLSX.utils.book_append_sheet(wb, ws, 'Auditoria RVN');
+
+            const dataHoje = new Date().toISOString().slice(0, 10);
+            window.XLSX.writeFile(wb, `Auditoria_RVN_BPMRv_${dataHoje}.xlsx`);
+        }
+    </script>
+</body>
+</html>
